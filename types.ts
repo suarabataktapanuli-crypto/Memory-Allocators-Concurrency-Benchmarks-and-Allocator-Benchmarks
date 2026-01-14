@@ -13,6 +13,12 @@ export enum WorkloadProfile {
   THREAD_SPAWN = 'Thread Creation'
 }
 
+export enum ObjectSize {
+  SMALL = 'Small Struct (32B)',
+  MEDIUM = 'Medium Class (256B)',
+  LARGE = 'Large Object (4KB)',
+}
+
 export interface MetricPoint {
   time: number;
   val1: number; // Throughput or Latency
