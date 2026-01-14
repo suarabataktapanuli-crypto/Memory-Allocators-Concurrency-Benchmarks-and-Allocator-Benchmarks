@@ -1,0 +1,5 @@
+{
+  "name": "Memory Engine: Allocator & Concurrency Visualizer",
+  "description": "A high-performance C++ memory allocator benchmark simulator with a cybernetic UI, featuring live heap maps, throughput charts, and thread contention metrics.",
+  "requestFramePermissions": []
+}
