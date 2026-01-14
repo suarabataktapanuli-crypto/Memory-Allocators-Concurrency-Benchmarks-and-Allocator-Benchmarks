@@ -1,6 +1,6 @@
 
 import React from 'react';
-import { AllocatorType, WorkloadProfile, ObjectSize } from '../types';
+import { AllocatorType, WorkloadProfile, ObjectSize, Alignment } from '../types';
 
 interface SidebarProps {
   allocator: AllocatorType;
@@ -13,6 +13,8 @@ interface SidebarProps {
   setObjectCount: (c: number) => void;
   objectSize: ObjectSize;
   setObjectSize: (s: ObjectSize) => void;
+  alignment: Alignment;
+  setAlignment: (a: Alignment) => void;
   iterations: number;
   setIterations: (i: number) => void;
   isRunning: boolean;
@@ -22,6 +24,7 @@ interface SidebarProps {
 export const Sidebar: React.FC<SidebarProps> = ({
   allocator, setAllocator, workload, setWorkload, threads, setThreads,
   objectCount, setObjectCount, objectSize, setObjectSize,
+  alignment, setAlignment,
   iterations, setIterations, isRunning, onRun
 }) => {
   return (
@@ -77,6 +80,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
           >
             {Object.values(ObjectSize).map(size => (
               <option key={size} value={size}>{size}</option>
+            ))}
+          </select>
+        </div>
+
+        <div>
+          <label className="text-[10px] text-slate-500 block mb-2 font-mono flex justify-between uppercase">
+            Alignment
+          </label>
+          <select 
+            className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1.5 text-[10px] font-mono outline-none focus:border-blue-500 text-slate-300"
+            value={alignment}
+            onChange={(e) => setAlignment(e.target.value as Alignment)}
+            disabled={isRunning}
+          >
+            {Object.values(Alignment).map(a => (
+              <option key={a} value={a}>{a}</option>
             ))}
           </select>
         </div>

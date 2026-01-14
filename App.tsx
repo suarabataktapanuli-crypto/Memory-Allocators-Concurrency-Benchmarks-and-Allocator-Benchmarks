@@ -2,20 +2,18 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Sidebar } from './components/Sidebar';
 import { HeapMap } from './components/HeapMap';
-import { AllocatorType, WorkloadProfile, MetricPoint, HeapBlock, ObjectSize } from './types';
+import { AllocatorType, WorkloadProfile, MetricPoint, HeapBlock, ObjectSize, Alignment } from './types';
 import { 
-  LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer,
-  BarChart, Bar, Cell
+  LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer
 } from 'recharts';
-
-const GRID_SIZE = 1200;
 
 const App: React.FC = () => {
   const [allocator, setAllocator] = useState<AllocatorType>(AllocatorType.POOL);
   const [workload, setWorkload] = useState<WorkloadProfile>(WorkloadProfile.MUTEX_CONTENTION);
   const [threads, setThreads] = useState(16);
-  const [objectCount, setObjectCount] = useState(10000);
+  const [objectCount, setObjectCount] = useState(5000);
   const [objectSize, setObjectSize] = useState<ObjectSize>(ObjectSize.SMALL);
+  const [alignment, setAlignment] = useState<Alignment>(Alignment.BYTE_16);
   const [iterations, setIterations] = useState(10);
   const [isRunning, setIsRunning] = useState(false);
   const [logs, setLogs] = useState<string[]>(["[System] Ready for high-resolution timing suite..."]);
@@ -27,7 +25,11 @@ const App: React.FC = () => {
     ops: 0, 
     contention: 0, 
     atomicOps: 0,
-    allocTime: 0 
+    allocTime: 0,
+    totalAllocations: 0,
+    freeListSize: 0,
+    peakUsage: 0,
+    fragmentation: 0
   });
   
   const timerRef = useRef<number | null>(null);
@@ -37,14 +39,15 @@ const App: React.FC = () => {
   };
 
   useEffect(() => {
-    const initial = Array.from({ length: GRID_SIZE }, (_, i) => ({
+    const visualCount = Math.min(objectCount, 2000);
+    const initial = Array.from({ length: visualCount }, (_, i) => ({
       id: i,
       type: 'free',
       recent: false,
       size: 0
     } as HeapBlock));
     setHeapBlocks(initial);
-  }, []);
+  }, [objectCount, objectSize]);
 
   const runSimulation = useCallback(() => {
     if (isRunning) {
@@ -58,35 +61,43 @@ const App: React.FC = () => {
     setCurrentTime(0);
     setMetrics([]);
     addLog(`[Init] Allocated ${objectCount.toLocaleString()} objects, size ${objectSize}.`);
+    addLog(`[Config] Alignment: ${alignment}.`);
     addLog(`[Warmup] Commencing ${iterations} averaged iterations...`);
 
     timerRef.current = window.setInterval(() => {
       setCurrentTime(prev => {
         const nextTime = prev + 0.1;
-        
-        // Benchmarking Factors
         const isStack = allocator === AllocatorType.STACK;
         const isPool = allocator === AllocatorType.POOL;
+        const isStandard = allocator === AllocatorType.STANDARD;
         
-        // Statistical jitter reduced by iterations (averaging simulation)
         const jitterReduction = Math.sqrt(iterations);
         const randomFactor = () => (Math.random() - 0.5) / jitterReduction;
         
         const sizePenalty = objectSize === ObjectSize.SMALL ? 1.0 : objectSize === ObjectSize.MEDIUM ? 1.8 : 4.5;
         const countPenalty = 1 + (objectCount / 200000);
         
-        const baseOps = (isPool ? 1200000 : isStack ? 1800000 : 600000) / (sizePenalty * countPenalty);
+        // Alignment penalty simulation (Higher alignment might slightly increase overhead or fragmentation)
+        const alignmentFactor = alignment === Alignment.BYTE_8 ? 1.0 : alignment === Alignment.BYTE_16 ? 1.05 : 1.15;
+        
+        const baseOps = (isPool ? 1200000 : isStack ? 1800000 : 600000) / (sizePenalty * countPenalty * alignmentFactor);
         const threadImpact = threads > 8 ? (threads / 3.5) : 1;
         const contentionVal = workload === WorkloadProfile.MUTEX_CONTENTION 
           ? (Math.random() * threads * 4) / jitterReduction 
           : Math.random() * 1.5;
         
-        setStats({
-          ops: Math.floor((baseOps / threadImpact) * (1 + randomFactor())),
+        const currentOps = Math.floor((baseOps / threadImpact) * (1 + randomFactor()));
+        
+        setStats(prevStats => ({
+          ops: currentOps,
           contention: contentionVal,
           atomicOps: workload === WorkloadProfile.ATOMIC_OPS ? 2500000 + (Math.random() * 500000) : 0,
-          allocTime: (isPool ? 8 : isStack ? 3 : 45) * sizePenalty // nanoseconds
-        });
+          allocTime: (isPool ? 8 : isStack ? 3 : 45) * sizePenalty * alignmentFactor,
+          totalAllocations: prevStats.totalAllocations + Math.floor(currentOps / 10),
+          freeListSize: isPool ? Math.max(0, objectCount - Math.floor(objectCount * 0.7 + randomFactor() * 100)) : 0,
+          peakUsage: isStack ? Math.max(prevStats.peakUsage, objectCount * 0.9) : 0,
+          fragmentation: isStandard ? (12 + (alignment === Alignment.BYTE_32 ? 10 : 0) + Math.random() * 8) : isPool ? 2 : 0
+        }));
 
         setMetrics(m => {
           const newPoint = {
@@ -97,12 +108,10 @@ const App: React.FC = () => {
           return [...m, newPoint].slice(-30);
         });
 
-        // Heap Visualization
         setHeapBlocks(prevBlocks => {
-          const blocksToFill = objectSize === ObjectSize.SMALL ? 1 : objectSize === ObjectSize.MEDIUM ? 3 : 12;
-          
+          const blocksToFill = objectSize === ObjectSize.SMALL ? 1 : objectSize === ObjectSize.MEDIUM ? 2 : 4;
           if (isStack) {
-            const progress = (nextTime * 50) % (GRID_SIZE / blocksToFill);
+            const progress = (nextTime * 30) % (prevBlocks.length / blocksToFill);
             const fillLimit = Math.floor(progress * blocksToFill);
             return prevBlocks.map((b, i) => ({
               ...b,
@@ -112,12 +121,12 @@ const App: React.FC = () => {
           } else if (isPool) {
             return prevBlocks.map(b => ({
               ...b,
-              type: Math.random() > 0.3 ? 'pool_chunk' : 'free',
-              recent: Math.random() > 0.97
+              type: Math.random() > 0.4 ? 'pool_chunk' : 'free',
+              recent: Math.random() > 0.98
             }));
           } else {
             return prevBlocks.map(b => {
-              if (Math.random() > 0.94) return { ...b, type: Math.random() > 0.7 ? 'used' : 'free', recent: true };
+              if (Math.random() > 0.96) return { ...b, type: Math.random() > 0.7 ? 'used' : 'free', recent: true };
               return { ...b, recent: false };
             });
           }
@@ -131,7 +140,7 @@ const App: React.FC = () => {
         return nextTime;
       });
     }, 100);
-  }, [isRunning, allocator, threads, workload, objectCount, objectSize, iterations]);
+  }, [isRunning, allocator, threads, workload, objectCount, objectSize, alignment, iterations]);
 
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-[#0a0c10] text-slate-200">
@@ -141,6 +150,7 @@ const App: React.FC = () => {
         threads={threads} setThreads={setThreads}
         objectCount={objectCount} setObjectCount={setObjectCount}
         objectSize={objectSize} setObjectSize={setObjectSize}
+        alignment={alignment} setAlignment={setAlignment}
         iterations={iterations} setIterations={setIterations}
         isRunning={isRunning} onRun={runSimulation}
       />
@@ -148,12 +158,12 @@ const App: React.FC = () => {
       <main className="flex-1 p-6 flex flex-col gap-6 overflow-hidden">
         <header className="flex justify-between items-end border-b border-slate-800 pb-2">
           <div className="flex flex-col">
-            <h1 className="text-2xl font-bold tracking-tighter flex items-center gap-2">
-              <span className="text-green-500 font-mono">MEMORY ENGINE:</span>
-              <span className="font-light">Allocator & Concurrency Visualizer</span>
+            <h1 className="text-2xl font-bold tracking-tighter flex items-center gap-2 uppercase">
+              <span className="text-green-500 font-mono">Memory Engine:</span>
+              <span className="font-light">Bambang H</span>
             </h1>
             <span className="text-[10px] font-mono text-slate-500 uppercase tracking-widest mt-1">
-              Author: <span className="text-blue-400">Bambang H</span> | Profile: {workload} | {objectSize}
+              ALLOCATOR: <span className="text-blue-400">{allocator}</span> | WORKLOAD: {workload}
             </span>
           </div>
           <div className="flex gap-4 mb-1">
@@ -173,7 +183,7 @@ const App: React.FC = () => {
             <div className="flex justify-between items-center mb-4">
               <h2 className="text-xs font-bold text-slate-400 uppercase tracking-widest flex items-center gap-2">
                 <span className={`w-2 h-2 rounded-full ${isRunning ? 'bg-green-500 animate-pulse shadow-[0_0_8px_rgba(34,197,94,0.6)]' : 'bg-slate-600'}`}></span>
-                {allocator} Layout (Live Heap)
+                Virtual Heap Map ({heapBlocks.length} Blocks)
               </h2>
               <div className="flex gap-4 text-[10px] font-mono text-slate-400">
                 <div className="flex items-center gap-1.5"><div className="w-3 h-3 bg-green-500/80 rounded-sm"></div> USED</div>
@@ -182,21 +192,8 @@ const App: React.FC = () => {
               </div>
             </div>
 
-            <div className="flex-1 min-h-0 bg-black/40 rounded border border-slate-800 p-1">
-              <div className="grid grid-cols-40 gap-px h-full overflow-hidden">
-                {heapBlocks.map((block) => (
-                  <div
-                    key={block.id}
-                    className={`
-                      w-full aspect-square transition-all duration-300
-                      ${block.type === 'used' ? 'bg-green-500 shadow-[inset_0_0_4px_rgba(0,0,0,0.5)]' : 
-                        block.type === 'pool_chunk' ? 'bg-blue-500/30 border border-blue-500/10' : 
-                        'bg-slate-800/20'}
-                      ${block.recent ? 'ring-2 ring-yellow-400 z-10 scale-125 shadow-[0_0_10px_rgba(250,204,21,0.4)]' : ''}
-                    `}
-                  />
-                ))}
-              </div>
+            <div className="flex-1 min-h-0">
+              <HeapMap blocks={heapBlocks} />
             </div>
 
             <div className="mt-4 bg-black/60 p-3 rounded font-mono text-[10px] border border-slate-800/80">
@@ -204,7 +201,7 @@ const App: React.FC = () => {
                  <span>Execution Log</span>
                  <span className="text-blue-500/50">Precise Timer Enabled ({iterations}x)</span>
                </div>
-               <div className="space-y-0.5">
+               <div className="space-y-0.5 h-20 overflow-hidden">
                  {logs.map((log, i) => (
                    <div key={i} className={`${i === 0 ? 'text-green-400' : 'text-slate-500'}`}>
                       {log}
@@ -215,9 +212,9 @@ const App: React.FC = () => {
           </section>
 
           <aside className="flex-[1] flex flex-col gap-6">
-            <div className="cyber-panel p-4 rounded-xl flex flex-col h-1/2">
+            <div className="cyber-panel p-4 rounded-xl flex flex-col h-1/3">
                <h3 className="text-xs font-bold text-slate-400 uppercase tracking-widest mb-4">Kernel Contention</h3>
-               <div className="flex-1">
+               <div className="flex-1 min-h-0">
                  <ResponsiveContainer width="100%" height="100%">
                    <LineChart data={metrics}>
                      <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" vertical={false} />
@@ -231,7 +228,43 @@ const App: React.FC = () => {
                </div>
             </div>
 
-            <div className="cyber-panel p-4 rounded-xl flex flex-col h-1/2">
+            <div className="cyber-panel p-4 rounded-xl flex flex-col h-1/3">
+              <h3 className="text-xs font-bold text-slate-400 uppercase tracking-widest mb-4">Detailed Allocator Metrics</h3>
+              <div className="flex-1 flex flex-col justify-between font-mono text-[11px]">
+                 <div className="flex justify-between border-b border-slate-800/50 pb-1">
+                   <span className="text-slate-500 uppercase">Total Allocs</span>
+                   <span className="text-blue-400">{stats.totalAllocations.toLocaleString()}</span>
+                 </div>
+                 {allocator === AllocatorType.POOL && (
+                   <div className="flex justify-between border-b border-slate-800/50 pb-1">
+                     <span className="text-slate-500 uppercase">Free List</span>
+                     <span className="text-green-400">{stats.freeListSize.toLocaleString()}</span>
+                   </div>
+                 )}
+                 {allocator === AllocatorType.STACK && (
+                   <div className="flex justify-between border-b border-slate-800/50 pb-1">
+                     <span className="text-slate-500 uppercase">Peak Usage</span>
+                     <span className="text-yellow-400">{stats.peakUsage.toLocaleString()} obj</span>
+                   </div>
+                 )}
+                 {allocator === AllocatorType.STANDARD && (
+                   <div className="flex justify-between border-b border-slate-800/50 pb-1">
+                     <span className="text-slate-500 uppercase">Fragmentation</span>
+                     <span className="text-red-400">{stats.fragmentation.toFixed(1)}%</span>
+                   </div>
+                 )}
+                 <div className="flex justify-between border-b border-slate-800/50 pb-1">
+                    <span className="text-slate-500 uppercase">Safety Mode</span>
+                    <span className="text-slate-300">Thread-Safe</span>
+                 </div>
+                 <div className="flex justify-between">
+                    <span className="text-slate-500 uppercase">Alignment</span>
+                    <span className="text-slate-300">{alignment}</span>
+                 </div>
+              </div>
+            </div>
+
+            <div className="cyber-panel p-4 rounded-xl flex flex-col h-1/3">
               <h3 className="text-xs font-bold text-slate-400 uppercase tracking-widest mb-4">Atomic Safety</h3>
               <div className="flex-1 flex flex-col justify-center space-y-4">
                  <div>

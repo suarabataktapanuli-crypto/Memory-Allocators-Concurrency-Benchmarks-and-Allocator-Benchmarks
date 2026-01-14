@@ -19,6 +19,12 @@ export enum ObjectSize {
   LARGE = 'Large Object (4KB)',
 }
 
+export enum Alignment {
+  BYTE_8 = '8-byte',
+  BYTE_16 = '16-byte',
+  BYTE_32 = '32-byte',
+}
+
 export interface MetricPoint {
   time: number;
   val1: number; // Throughput or Latency
